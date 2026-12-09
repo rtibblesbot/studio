@@ -91,6 +91,45 @@ describe('OrganizationUsersTable', () => {
     expect(props.closeMemberRole).toHaveBeenCalledWith('role-2');
   });
 
+  it("omits the member's current role from their options menu", async () => {
+    render(OrganizationUsersTable, { localVue, router, store: createStore(), props: baseProps() });
+
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole('button', {
+        name: organizationStrings.optionsFor$({ email: 'bob@example.com' }),
+      }),
+    );
+
+    expect(screen.getByText(organizationStrings.makeEditor$())).toBeInTheDocument();
+    expect(screen.getByText(organizationStrings.makeAdmin$())).toBeInTheDocument();
+    expect(screen.queryByText(organizationStrings.makeViewer$())).not.toBeInTheDocument();
+  });
+
+  it("omits an editor's role from that editor's options menu", async () => {
+    const props = baseProps();
+    props.members.push({
+      id: 'role-3',
+      user_first_name: 'Eve',
+      user_last_name: 'Editor',
+      user_name: 'Eve Editor',
+      user_email: 'eve@example.com',
+      role: 'editor',
+    });
+    render(OrganizationUsersTable, { localVue, router, store: createStore(), props });
+
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole('button', {
+        name: organizationStrings.optionsFor$({ email: 'eve@example.com' }),
+      }),
+    );
+
+    expect(screen.getByText(organizationStrings.makeViewer$())).toBeInTheDocument();
+    expect(screen.getByText(organizationStrings.makeAdmin$())).toBeInTheDocument();
+    expect(screen.queryByText(organizationStrings.makeEditor$())).not.toBeInTheDocument();
+  });
+
   it('hides the options button for the sole active admin', () => {
     render(OrganizationUsersTable, { localVue, router, store: createStore(), props: baseProps() });
 
