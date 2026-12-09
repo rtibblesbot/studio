@@ -8,6 +8,7 @@ on:
     - master
   pull_request:
     branches:
+    - 'verify-6460-*'
     - unstable
     - hotfixes
     - master
