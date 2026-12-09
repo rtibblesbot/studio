@@ -77,6 +77,14 @@ class OrganizationAPITestCase(StudioAPITestCase):
             status=ORGANIZATION_ROLE_STATUS_INACTIVE,
         )
 
+    def _add_second_active_admin(self):
+        OrganizationRole.objects.create(
+            user=testdata.user(email="second-admin@test.com"),
+            organization=self.organization,
+            role=ORGANIZATION_ADMIN,
+            status=ORGANIZATION_ROLE_STATUS_ACTIVE,
+        )
+
     @property
     def organization_list_url(self):
         return reverse("organization-list")
@@ -569,13 +577,7 @@ class OrganizationMembershipUpdateTestCase(OrganizationAPITestCase):
         )
 
     def test_admin_can_be_demoted_when_another_active_admin_exists(self):
-        second_admin = testdata.user(email="second-admin@test.com")
-        OrganizationRole.objects.create(
-            user=second_admin,
-            organization=self.organization,
-            role=ORGANIZATION_ADMIN,
-            status=ORGANIZATION_ROLE_STATUS_ACTIVE,
-        )
+        self._add_second_active_admin()
         self.authenticate_as(self.organization_admin)
 
         response = self.client.patch(
@@ -587,6 +589,23 @@ class OrganizationMembershipUpdateTestCase(OrganizationAPITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.admin_membership.refresh_from_db()
         self.assertEqual(self.admin_membership.role, ORGANIZATION_EDITOR)
+
+    def test_admin_cannot_deactivate_own_membership(self):
+        self._add_second_active_admin()
+        self.authenticate_as(self.organization_admin)
+
+        response = self.client.patch(
+            self.membership_detail_url(self.admin_membership),
+            {"status": ORGANIZATION_ROLE_STATUS_INACTIVE},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.admin_membership.refresh_from_db()
+        self.assertEqual(
+            self.admin_membership.status,
+            ORGANIZATION_ROLE_STATUS_ACTIVE,
+        )
 
 
 class OrganizationMembershipDeleteTestCase(OrganizationAPITestCase):
@@ -627,6 +646,30 @@ class OrganizationMembershipDeleteTestCase(OrganizationAPITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertTrue(
+            OrganizationRole.objects.filter(id=self.admin_membership.id).exists()
+        )
+
+    def test_admin_cannot_remove_own_membership(self):
+        self._add_second_active_admin()
+        self.authenticate_as(self.organization_admin)
+
+        response = self.client.delete(self.membership_detail_url(self.admin_membership))
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertTrue(
+            OrganizationRole.objects.filter(id=self.admin_membership.id).exists()
+        )
+
+    def test_site_admin_can_remove_own_admin_membership(self):
+        self._add_second_active_admin()
+        self.organization_admin.is_admin = True
+        self.organization_admin.save(update_fields=["is_admin"])
+        self.authenticate_as(self.organization_admin)
+
+        response = self.client.delete(self.membership_detail_url(self.admin_membership))
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(
             OrganizationRole.objects.filter(id=self.admin_membership.id).exists()
         )
 
