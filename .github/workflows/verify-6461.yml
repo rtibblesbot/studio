@@ -1,0 +1,91 @@
+name: Verify 6461 (throwaway)
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20.19'
+      - run: docker compose build studio-app
+      - name: First start
+        run: |
+          docker compose up -d studio-app
+          timeout 1500 sh -c 'until curl -sf -o /dev/null http://localhost:8080/accounts/; do sleep 5; done' || { docker compose logs studio-app | tail -200; exit 1; }
+      - run: docker compose ps; docker compose exec -T studio-app id; docker compose top studio-app | head -20
+      - run: python3 .github/verify/e2e.py http://localhost:8080
+      - name: Files the container wrote are the runner's
+        run: |
+          stat -c '%u %n' contentcuration/build/webpack-stats.json node_modules
+          test "$(stat -c %u contentcuration/build/webpack-stats.json)" = "$(id -u)"
+          test -z "$(find . -path ./node_modules -prune -o ! -user "$(id -u)" -print | head)"
+      - name: Second start keeps data and skips setup
+        run: |
+          docker compose restart studio-app
+          sleep 20
+          timeout 900 sh -c 'until curl -sf -o /dev/null http://localhost:8080/accounts/; do sleep 5; done'
+          docker compose logs studio-app > logs.txt
+          grep -c "SETUP DONE" logs.txt
+          test "$(grep -c 'SETUP DONE' logs.txt)" = 1
+          docker compose exec -T studio-app python contentcuration/manage.py shell -c "from contentcuration.models import Channel, File; print(Channel.objects.count(), File.objects.filter(original_filename='verify.mp3').count()); assert Channel.objects.count() == 4 and File.objects.filter(original_filename='verify.mp3').exists()"
+      - name: Dependencies a branch adds install without a rebuilt image
+        run: |
+          docker compose down
+          echo "tomli-w==1.0.0" >> requirements-dev.txt
+          corepack enable pnpm
+          pnpm add -D left-pad@1.3.0 --lockfile-only
+          git diff --stat
+          docker compose run --rm studio-app sh -c "python -c 'import tomli_w; print(tomli_w)' && node -e \"console.log(require.resolve('left-pad'))\""
+      - if: failure()
+        run: docker compose logs | tail -300
+
+  agent-containers:
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [podman, docker]
+        check: [serve, make-test, jest, lint, deps]
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      AC: agent-containers
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20.19'
+      - uses: astral-sh/setup-uv@v7
+      - run: uv tool install "git+https://github.com/learningequality/agent-containers@d70f848b0462ec6fde56c52899eb30b11b2bfb8c"
+      - run: ${{ matrix.runtime }} version
+      - name: Start, and a written file is the runner's
+        run: |
+          agent-containers run --local --runtime ${{ matrix.runtime }} -- sh -c 'id; touch written-in-container'
+          stat -c '%u %n' written-in-container
+          test "$(stat -c %u written-in-container)" = "$(id -u)"
+      - if: matrix.check == 'make-test'
+        run: agent-containers run --local --runtime ${{ matrix.runtime }} -- make test
+      - if: matrix.check == 'jest'
+        run: agent-containers run --local --runtime ${{ matrix.runtime }} -- pnpm test
+      - if: matrix.check == 'lint'
+        run: agent-containers run --local --runtime ${{ matrix.runtime }} -- prek run --all-files
+      - if: matrix.check == 'serve'
+        run: |
+          agent-containers serve --local --runtime ${{ matrix.runtime }} | tee served.txt
+          url=$(awk '$1 == "8080" {print $2}' served.txt)
+          python3 .github/verify/e2e.py "$url"
+          tail -50 .agent-containers/studio-app/serve.log
+      - if: matrix.check == 'deps'
+        run: |
+          echo "tomli-w==1.0.0" >> requirements-dev.txt
+          corepack enable pnpm
+          pnpm add -D left-pad@1.3.0 --lockfile-only
+          agent-containers run --local --runtime ${{ matrix.runtime }} -- sh -c 'uv pip sync requirements.txt requirements-dev.txt && pnpm install --frozen-lockfile && python -c "import tomli_w" && node -e "require(\"left-pad\")"'
+      - if: failure()
+        run: |
+          agent-containers status || true
+          for c in $(${{ matrix.runtime }} ps -a --format '{{.Names}}'); do echo "== $c"; ${{ matrix.runtime }} logs "$c" 2>&1 | tail -80; done
+          tail -200 .agent-containers/studio-app/serve.log || true
