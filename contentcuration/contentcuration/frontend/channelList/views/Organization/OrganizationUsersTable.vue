@@ -1,7 +1,12 @@
 <template>
 
   <div class="organization-users-table">
-    <h2>{{ organizationStrings.users$() }}</h2>
+    <h2
+      ref="heading"
+      tabindex="-1"
+    >
+      {{ organizationStrings.users$() }}
+    </h2>
 
     <div
       v-if="show('loader', loading, 500)"
@@ -19,7 +24,7 @@
       <template #cell="{ content, colIndex, rowIndex }">
         <span v-if="colIndex < 3">{{ content }}</span>
         <KIconButton
-          v-else-if="!isSoleActiveAdmin(rows[rowIndex][3])"
+          v-else-if="mayManage(rows[rowIndex][3])"
           icon="optionsVertical"
           appearance="flat-button"
           :ariaLabel="organizationStrings.optionsFor$({ email: rows[rowIndex][1] })"
@@ -153,7 +158,13 @@
           member.user_name || member.user_email,
           member.user_email,
           organizationStrings[`${roleLabels[member.role] || member.role}$`](),
-          { type: 'member', id: member.id, userId: member.user, email: member.user_email },
+          {
+            type: 'member',
+            id: member.id,
+            userId: member.user,
+            role: member.role,
+            email: member.user_email,
+          },
         ]);
         const invitationRows = this.invitations.map(invitation => [
           `${invitation.first_name || ''} ${invitation.last_name || ''}`.trim() || invitation.email,
@@ -167,6 +178,11 @@
       },
     },
     methods: {
+      mayManage(target) {
+        const isAnotherAdmin =
+          target.role === OrganizationRoles.ADMIN && target.userId !== this.currentUserId;
+        return !(isAnotherAdmin && !this.isAdmin) && !this.isSoleActiveAdmin(target);
+      },
       isSoleActiveAdmin(target) {
         if (target.type !== 'member') {
           return false;
@@ -212,9 +228,16 @@
         if (option.value === 'close') {
           this.closeTarget = target;
         } else {
-          this.changeRole(target.id, option.value).catch(error => {
-            this.handleMembershipError(error);
-          });
+          this.changeRole(target.id, option.value)
+            .then(() => {
+              this.createSnackbar({ text: organizationStrings.roleChanged$(), announce: true });
+              if (!this.mayManage({ ...target, role: option.value })) {
+                this.$refs.heading?.focus();
+              }
+            })
+            .catch(error => {
+              this.handleMembershipError(error);
+            });
         }
       },
       confirmClose() {
@@ -223,6 +246,7 @@
         this.closeMemberRole(target.id)
           .then(() => {
             this.createSnackbar({ text: organizationStrings.roleClosed$(), announce: true });
+            this.$refs.heading?.focus();
           })
           .catch(error => {
             this.handleMembershipError(error);
